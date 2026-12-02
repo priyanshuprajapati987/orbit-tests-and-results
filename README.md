@@ -14,7 +14,7 @@ the recorded results actually were.
 
 | Path | What it is | Count |
 |------|------------|-------|
-| `tests/` | Full pytest test-suite of the ORBIT platform | **733 files / 16,331 tests** |
+| `tests/` | Full pytest test-suite of the ORBIT platform | **734 files / 16,343 tests** |
 | `results/` | Machine-readable run evidence (JUnit XML, logs, coverage) | see [Evidence index](#-evidence-index) |
 | `validation/` | 15 experiment scripts + their raw result JSONs/logs | 20 result artifacts |
 | `.ai-factory/` | QA reports, evolution logs, patch history, plans | 49 documents |
