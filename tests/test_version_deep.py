@@ -28,6 +28,27 @@ class BuildStampTests(unittest.TestCase):
             # is_file False -> {}
             self.assertEqual(vr.get_build_stamp(), {})
 
+    def test_read_error(self):
+        fake = mock.MagicMock()
+        fake.is_file.return_value = True
+        fake.read_text.side_effect = OSError("boom")
+        with mock.patch.object(vr, "_BUILD_STAMP_PATH", fake):
+            self.assertEqual(vr.get_build_stamp(), {})
+
+    def test_pkg_version_fallback(self):
+        import importlib
+        import orbit.orbit as pkg
+        old = getattr(pkg, "__version__", None)
+        if old is None:
+            self.skipTest("package has no __version__")
+        del pkg.__version__
+        try:
+            importlib.reload(vr)
+            self.assertEqual(vr._PKG_VERSION, "3.7.0")
+        finally:
+            pkg.__version__ = old
+            importlib.reload(vr)
+
 class Tests(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
