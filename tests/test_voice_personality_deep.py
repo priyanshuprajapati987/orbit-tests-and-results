@@ -35,6 +35,28 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.v.detect_emotion("sorry understand feel"), "empathetic")
         self.assertEqual(self.v.detect_emotion("hello world"), "default")  # score 1 < 2
 
+    def test_detect_emotion_no_keywords(self):
+        with mock.patch.object(vp, "EMOTION_KEYWORDS", {}):
+            self.assertEqual(self.v.detect_emotion("anything at all"), "default")
+
+    def test_history_trim_loop(self):
+        self.v._max_history = 2
+        try:
+            for emo in ("happy", "sad", "calm"):
+                self.v.set_emotion(emo)
+            self.assertEqual(len(self.v._tone_history), 2)
+        finally:
+            self.v._max_history = 50
+
+    def test_adapt_tone_trim_loop(self):
+        self.v._max_history = 2
+        try:
+            for txt in ("happy happy", "sad sad", "calm calm"):
+                self.v.adapt_tone(txt, "resp")
+            self.assertEqual(len(self.v._tone_history), 2)
+        finally:
+            self.v._max_history = 50
+
     def test_get_voice_config(self):
         cfg = self.v.get_voice_config("happy")
         self.assertEqual(cfg["emotion"], "happy")
