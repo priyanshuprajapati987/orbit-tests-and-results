@@ -575,5 +575,13 @@ class SingletonTests(unittest.TestCase):
         self.assertIs(a, b)
 
 
+class CosineZeroMagnitudeTests(unittest.TestCase):
+    def test_zero_magnitude_returns_zero(self):
+        import tempfile
+        c = sc.SmartCache(data_dir=Path(tempfile.mkdtemp()))
+        with mock.patch.object(sc.math, "sqrt", return_value=0.0):
+            self.assertEqual(c._cosine_similarity(["a"], ["a"]), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
