@@ -546,6 +546,133 @@ class CancelTests(Base):
             self.assertFalse(self.ctl.cancel("m")["ok"])
 
 
+class Task2WiringTests(Base):
+    """Task 2: routing persisted on the mission + pre-dispatch step gate."""
+
+    def test_route_is_persisted_on_run(self):
+        mid = self.create("build a website")
+        with mock.patch.object(mc, "route_goal", return_value={"agents": [], "source": "x"}):
+            res = self.ctl.run(mid, orchestrator_factory=fake_factory)
+        self.assertTrue(res["ok"])
+        self.assertEqual(self.ctl.get(mid)["mission"]["route"]["source"], "x")
+
+    def test_route_failure_still_runs(self):
+        mid = self.create()
+        with mock.patch.object(mc, "route_goal", side_effect=RuntimeError("no router")):
+            res = self.ctl.run(mid, orchestrator_factory=fake_factory)
+        self.assertTrue(res["ok"])
+        self.assertEqual(self.ctl.get(mid)["mission"]["status"], mc.STATUS_SUCCESS)
+
+    def test_dry_run_also_records_route(self):
+        mid = self.create(dry_run=True)
+        res = self.ctl.run(mid, orchestrator_factory=fake_factory)
+        self.assertTrue(res["ok"])
+        mission = self.ctl.get(mid)["mission"]
+        self.assertIsInstance(mission["route"], dict)
+        self.assertEqual(mission["status"], mc.STATUS_SUCCESS)
+
+    def test_progress_is_persisted(self):
+        events = {}
+
+        class _Orch:
+            def set_callback(self, cb=None):
+                events["cb"] = cb
+
+            def run(self, task, task_id=None):
+                events["cb"]("planning", "Creating execution plan...")
+                events["cb"]("executing", "Subtask 1: memory")
+                return {"status": "completed", "steps": [], "result": "ok"}
+
+        mid = self.create()
+        res = self.ctl.run(mid, orchestrator_factory=lambda: _Orch())
+        self.assertTrue(res["ok"])
+        mission = self.ctl.get(mid)["mission"]
+        self.assertEqual(mission["current_stage"], "executing")
+        self.assertEqual(mission["current_step"], "Subtask 1: memory")
+        self.assertEqual(mission["status"], mc.STATUS_SUCCESS)
+
+    def test_dangerous_step_parks_mission_before_dispatch(self):
+        executed = []
+
+        class _Orch:
+            def set_callback(self, cb=None):
+                self._cb = cb
+
+            def run(self, task, task_id=None):
+                self._cb("executing", "Subtask 1: system_change")
+                executed.append(task)
+                return {"status": "completed", "result": "should not happen"}
+
+        mid = self.create("tidy up the repo")
+        res = self.ctl.run(mid, orchestrator_factory=lambda: _Orch())
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], mc.STATUS_AWAITING)
+        mission = self.ctl.get(mid)["mission"]
+        self.assertEqual(mission["status"], mc.STATUS_AWAITING)
+        self.assertTrue(mission["approval"]["required"])
+        self.assertIn("dangerous", mission["approval"]["reason"])
+        self.assertEqual(executed, [])  # executor never saw the step
+
+    def test_step_gate_approval_resumes_after_approve(self):
+        class _Orch:
+            def set_callback(self, cb=None):
+                self._cb = cb
+
+            def run(self, task, task_id=None):
+                self._cb("executing", "Subtask 1: system_change")
+                return {"status": "completed", "result": "done"}
+
+        mid = self.create("tidy up the repo")
+        self.ctl.run(mid, orchestrator_factory=lambda: _Orch())
+        self.assertEqual(self.ctl.get(mid)["mission"]["status"], mc.STATUS_AWAITING)
+        res = self.ctl.approve(mid)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], mc.STATUS_SUCCESS)
+        mission = self.ctl.get(mid)["mission"]
+        self.assertEqual(mission["result"], "done")
+        self.assertTrue(mission["approvals"])
+        self.assertIn("dangerous", mission["approvals"][0]["reason"])
+
+    def test_gate_install_failure_still_runs_orchestrator(self):
+        mid = self.create()
+        with mock.patch.object(mc, "install_step_gate", side_effect=RuntimeError("x")):
+            res = self.ctl.run(mid, orchestrator_factory=fake_factory)
+        self.assertTrue(res["ok"])
+        self.assertEqual(self.ctl.get(mid)["mission"]["status"], mc.STATUS_SUCCESS)
+
+    def test_park_awaiting_swallows_store_failure(self):
+        mid = self.create()
+        mission = self.ctl.get(mid)["mission"]
+        with mock.patch.object(self.store, "update", side_effect=RuntimeError("disk")):
+            out = self.ctl._park_awaiting(mission, "because")
+        self.assertEqual(out["status"], mc.STATUS_AWAITING)
+        self.assertEqual(out["approval"]["reason"], "because")
+
+    def test_record_progress_swallows_store_failure(self):
+        mission = self.ctl.get(self.create())["mission"]
+        with mock.patch.object(self.store, "update", side_effect=RuntimeError("disk")):
+            self.ctl._record_progress(mission, None, None)
+        self.assertEqual(mission["current_stage"], "")
+        self.assertEqual(mission["current_step"], "")
+
+    def test_step_gate_parks_on_danger(self):
+        mid = self.create()
+        mission = self.ctl.get(mid)["mission"]
+        assessor = self.ctl._step_gate(mission)
+        self.assertTrue(assessor("delete all files", "step"))
+        self.assertEqual(mission["status"], mc.STATUS_AWAITING)
+
+    def test_step_gate_passes_safe_text(self):
+        mission = self.ctl.get(self.create())["mission"]
+        self.assertIsNone(self.ctl._step_gate(mission)("read the docs", "step"))
+
+    def test_audit_gate_swallows_store_failure(self):
+        mission = self.ctl.get(self.create())["mission"]
+        assessor = self.ctl._step_gate(mission, enforce=False)
+        with mock.patch.object(self.store, "update", side_effect=RuntimeError("disk")):
+            self.assertIsNone(assessor("delete all files", "step"))
+
+
 class StoreDelegateTests(Base):
     def test_list_missions_exception_is_caught(self):
         with mock.patch.object(self.store, "list", side_effect=RuntimeError("x")):
