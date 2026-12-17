@@ -695,5 +695,169 @@ class SingletonTests(unittest.TestCase):
             self.assertIs(mc.get_controller(), existing)
 
 
+class CodingMissionTests(Base):
+    """Task 4: guarded coding mission wired into MissionController."""
+
+    def _fake_ca(self, propose_ok=True, apply_ok=True, test_ok=True):
+        ca = mock.MagicMock()
+        if propose_ok:
+            ca.propose_edit.return_value = {
+                "ok": True,
+                "edit": {
+                    "id": "edit-1",
+                    "path": "example.py",
+                    "diff": "--- a/example.py\n+++ b/example.py\n@@ -1 +1 @@\n-old\n+new\n",
+                    "preview": {"before_bytes": 3, "after_bytes": 3},
+                },
+            }
+        else:
+            ca.propose_edit.return_value = {"ok": False, "error": "propose boom"}
+        ca.apply_edit.return_value = {"ok": apply_ok, "error": None if apply_ok else "apply boom", "snapshot": {"point_id": "s1"}}
+        ca.run_tests.return_value = {
+            "ok": test_ok,
+            "exit_code": 0 if test_ok else 1,
+            "duration_s": 0.2,
+            "output_tail": "tests tail",
+            "error": None if test_ok else "tests failed",
+        }
+        return ca
+
+    def _patch_ca(self, ca):
+        patcher = mock.patch("orbit.core.coding_autonomy.get_coding_autonomy", return_value=ca)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _create_coding(self, **kw):
+        body = {"goal": "Update example.py", "kind": "coding", "path": "example.py", "new_text": "new\n", "old_text": "old\n"}
+        body.update(kw)
+        res = self.ctl.create(body["goal"], dry_run=body.get("dry_run", False), kind=body["kind"],
+                              path=body["path"], new_text=body["new_text"], old_text=body.get("old_text"),
+                              pytest_args=body.get("pytest_args"), cwd=body.get("cwd"), timeout=body.get("timeout", 180))
+        self.assertTrue(res["ok"], res)
+        return res["mission"]["id"]
+
+    def test_create_validation(self):
+        self.assertFalse(self.ctl.create(None)["ok"])
+        self.assertFalse(self.ctl.create("x", kind="bogus")["ok"])
+        self.assertFalse(self.ctl.create("x", kind="coding")["ok"])
+        self.assertFalse(self.ctl.create("x", kind="coding", path="a.py")["ok"])
+        # cancel from a terminal state is rejected
+        mid = self.ctl.create("x")["mission"]["id"]
+        m = self.ctl.get(mid)["mission"]
+        m["status"] = mc.STATUS_SUCCESS
+        self.ctl.store.update(m)
+        self.assertFalse(self.ctl.cancel(mid)["ok"])
+
+    def test_dry_run_proposes_diff_without_apply(self):
+        mid = self._create_coding(dry_run=True)
+        ca = self._fake_ca()
+        self._patch_ca(ca)
+        res = self.ctl.run(mid)
+        self.assertTrue(res["ok"], res)
+        m = res["mission"]
+        self.assertEqual(m["status"], mc.STATUS_SUCCESS)
+        self.assertEqual(m["kind"], "coding")
+        self.assertTrue(m["result"]["proposed"])
+        self.assertIn("+new", m["coding"]["diff"])
+        ca.apply_edit.assert_not_called()
+        ca.run_tests.assert_not_called()
+
+    def test_approval_gate_then_resume_success(self):
+        mid = self._create_coding()
+        ca = self._fake_ca()
+        self._patch_ca(ca)
+        first = self.ctl.run(mid)
+        self.assertEqual(first["status"], mc.STATUS_AWAITING)
+        ca.apply_edit.assert_not_called()
+        # approve() resumes with run(resumed=True) in the same thread here
+        approved = self.ctl.approve(mid)
+        self.assertTrue(approved["ok"], approved)
+        m = approved["mission"]
+        self.assertEqual(m["status"], mc.STATUS_SUCCESS)
+        ca.apply_edit.assert_called_once_with("edit-1", approved=True)
+        ca.run_tests.assert_called_once()
+        self.assertEqual(m["result"]["test"]["exit_code"], 0)
+        self.assertTrue(m["result"]["applied"])
+        self.assertEqual(len([s for s in m["steps"] if s["name"] == "run_tests"]), 1)
+
+    def test_test_failure_is_not_success(self):
+        mid = self._create_coding()
+        ca = self._fake_ca(test_ok=False)
+        self._patch_ca(ca)
+        self.ctl.run(mid)
+        res = self.ctl.approve(mid)
+        self.assertEqual(res["status"], mc.STATUS_FAILED)
+        self.assertIn("tests failed", res["mission"]["error"])
+
+    def test_propose_failure(self):
+        mid = self._create_coding()
+        self._patch_ca(self._fake_ca(propose_ok=False))
+        res = self.ctl.run(mid)
+        self.assertEqual(res["status"], mc.STATUS_FAILED)
+        self.assertIn("propose boom", res["mission"]["error"])
+
+    def test_apply_failure(self):
+        mid = self._create_coding()
+        self._patch_ca(self._fake_ca(apply_ok=False))
+        self.ctl.run(mid)
+        res = self.ctl.approve(mid)
+        self.assertEqual(res["status"], mc.STATUS_FAILED)
+        self.assertIn("apply boom", res["mission"]["error"])
+        self.assertEqual(self.ctl.get(mid)["mission"]["steps"][-1]["name"], "apply_edit")
+
+    def test_missing_path_and_outer_exception(self):
+        mid = self._create_coding()
+        m = self.ctl.get(mid)["mission"]
+        m["coding"]["path"] = ""
+        self.ctl.store.update(m)
+        res = self.ctl.run(mid)
+        self.assertEqual(res["status"], mc.STATUS_FAILED)
+        self.assertIn("missing path", res["mission"]["error"])
+
+        mid2 = self._create_coding()
+        self._patch_ca(self._fake_ca())
+        with mock.patch.object(mc, "get_coding_autonomy", side_effect=RuntimeError("import boom"), create=True):
+            # _execute_coding uses a local import; patch the symbol it resolves.
+            with mock.patch.dict(sys.modules, {"orbit.core.coding_autonomy": mock.MagicMock(get_coding_autonomy=mock.MagicMock(side_effect=RuntimeError("boom")))}):
+                res2 = self.ctl.run(mid2)
+        self.assertFalse(res2["ok"])
+        self.assertIn("boom", res2.get("error", ""))
+
+    def test_cancel_during_resume_apply_and_before_tests(self):
+        mid = self._create_coding()
+        ca = self._fake_ca()
+        self._patch_ca(ca)
+        m = self.ctl.get(mid)["mission"]
+        m["status"] = mc.STATUS_RUNNING
+        self.ctl.store.update(m)
+        # cancel check right after approval (before apply)
+        ev = mock.MagicMock()
+        ev.is_set.return_value = True
+        res = self.ctl._execute_coding(m, resumed=True, cancel_event=ev)
+        self.assertEqual(res["status"], mc.STATUS_CANCELLED)
+        ca.apply_edit.assert_not_called()
+
+        # cancel check after apply, before test run
+        ev2 = mock.MagicMock()
+        ev2.is_set.side_effect = [False, True]
+        m2 = self.ctl.get(mid)["mission"]
+        m2["status"] = mc.STATUS_RUNNING
+        self.ctl.store.update(m2)
+        res2 = self.ctl._execute_coding(m2, resumed=True, cancel_event=ev2)
+        self.assertEqual(res2["status"], mc.STATUS_CANCELLED)
+        ca.apply_edit.assert_called()
+        ca.run_tests.assert_not_called()
+
+    def test_outer_exception_save_failure_is_swallowed(self):
+        mid = self._create_coding()
+        self._patch_ca(self._fake_ca())
+        m = self.ctl.get(mid)["mission"]
+        with mock.patch.object(mc, "get_coding_autonomy", side_effect=RuntimeError("boom"), create=True):
+            with mock.patch.dict(sys.modules, {"orbit.core.coding_autonomy": mock.MagicMock(get_coding_autonomy=mock.MagicMock(side_effect=RuntimeError("boom")))}):
+                with mock.patch.object(self.ctl, "_save", side_effect=RuntimeError("save fail")):
+                    res = self.ctl._execute_coding(m, resumed=False)
+        self.assertFalse(res["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

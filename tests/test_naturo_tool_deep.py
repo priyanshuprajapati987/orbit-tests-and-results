@@ -449,3 +449,9 @@ class ImportFallbackTests(unittest.TestCase):
             importlib.reload(nt)
 
 _MISSING_NAT = object()
+
+_MISSING_NAT = object()
+
+
+if __name__ == "__main__":
+    unittest.main()

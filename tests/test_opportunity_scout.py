@@ -18,11 +18,52 @@ from orbit.orbit.core.opportunity_scout import (
     get_opportunity_scout,
 )
 
+# Deterministic stand-ins for the live GitHub trending + Google News feeds.
+# The full suite makes analyze_all_opportunities() hit the network ~10 times;
+# rate-limit responses (JSON without "items") silently yield [] and made
+# test_10/test_14 flaky in full runs while passing standalone.
+_FAKE_TRENDS = [
+    {
+        "name": "repoA",
+        "description": "python llm agents framework",
+        "category": "python",
+        "stars": 5000,
+        "url": "x",
+    },
+    {
+        "name": "repoB",
+        "description": "rust game engine",
+        "category": "rust",
+        "stars": 100,
+        "url": "y",
+    },
+]
+_FAKE_NEWS = [
+    {"title": "OpenAI ships new model", "summary": "OpenAI ships new model",
+     "url": "n1"},
+    {"title": "Anthropic Claude update", "summary": "Anthropic Claude update",
+     "url": "n2"},
+]
+
 
 class TestOpportunityScoutCore(unittest.TestCase):
     def setUp(self):
         self.scout = OpportunityScan()
         self.scout.reset()
+        # Hermetic: patch BOTH feed fetchers for every test so no test in
+        # this class depends on live network/rate-limit state. Tests that
+        # want their own sample data (test_03/05/06) simply nest another
+        # patch.object on top — the inner one wins and restores cleanly.
+        p_trends = patch.object(
+            self.scout, "_fetch_github_trending", return_value=_FAKE_TRENDS
+        )
+        p_news = patch.object(
+            self.scout, "_fetch_competitor_news", return_value=_FAKE_NEWS
+        )
+        p_trends.start()
+        p_news.start()
+        self.addCleanup(p_trends.stop)
+        self.addCleanup(p_news.stop)
 
     def test_01_import(self):
         from orbit.orbit.core.opportunity_scout import OpportunityScan

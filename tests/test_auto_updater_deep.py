@@ -1,7 +1,5 @@
 """Deep tests for orbit/orbit/core/auto_updater.py (Loop 22/2)."""
 
-import json
-import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,6 +19,60 @@ class GetLocalVersionTests(unittest.TestCase):
             # It does `from ... import __version__` -> ImportError -> fallback
             v = au._get_local_version()
         self.assertEqual(v, "3.7.0")
+
+
+class TokenAndDownloadTests(unittest.TestCase):
+    def test_auth_token_prefers_orbit_token(self):
+        with mock.patch.dict("os.environ", {"ORBIT_GITHUB_TOKEN": " primary ",
+                                            "GITHUB_TOKEN": "gh"}, clear=True):
+            self.assertEqual(au._auth_token(), "primary")
+
+    def test_auth_token_falls_back_to_github_token(self):
+        with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "gh"}, clear=True):
+            self.assertEqual(au._auth_token(), "gh")
+
+    def test_auth_token_falls_back_to_gh_token(self):
+        with mock.patch.dict("os.environ", {"GH_TOKEN": "ght"}, clear=True):
+            self.assertEqual(au._auth_token(), "ght")
+
+    def test_auth_token_empty(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(au._auth_token(), "")
+
+    def test_api_headers_with_token(self):
+        with mock.patch.object(au, "_auth_token", return_value="secret"):
+            h = au._api_headers()
+        self.assertEqual(h["Authorization"], "Bearer secret")
+        self.assertIn("Accept", h)
+
+    def test_api_headers_custom_accept_without_token(self):
+        with mock.patch.object(au, "_auth_token", return_value=""):
+            h = au._api_headers("application/vnd.github.raw")
+        self.assertNotIn("Authorization", h)
+        self.assertEqual(h["Accept"], "application/vnd.github.raw")
+
+    def test_download_via_api(self):
+        u = au.AutoUpdater.__new__(au.AutoUpdater)
+        resp = mock.MagicMock(status_code=200)
+        resp.content = b"payload"
+        with mock.patch("requests.get", return_value=resp) as rg:
+            self.assertEqual(u._download("orbit/app.py"), b"payload")
+        self.assertIn("/contents/orbit/app.py", rg.call_args[0][0])
+
+    def test_download_falls_back_to_raw(self):
+        u = au.AutoUpdater.__new__(au.AutoUpdater)
+        api = mock.MagicMock(status_code=404)
+        raw = mock.MagicMock(status_code=200)
+        raw.content = b"raw-bytes"
+        with mock.patch("requests.get", side_effect=[api, raw]) as rg:
+            self.assertEqual(u._download("a.py"), b"raw-bytes")
+        self.assertIn("raw.githubusercontent.com", rg.call_args_list[1][0][0])
+
+    def test_download_returns_none_when_both_fail(self):
+        u = au.AutoUpdater.__new__(au.AutoUpdater)
+        resp = mock.MagicMock(status_code=404)
+        with mock.patch("requests.get", return_value=resp):
+            self.assertIsNone(u._download("missing.py"))
 
 
 class InitTests(unittest.TestCase):
@@ -250,7 +302,7 @@ class ApplyUpdateTests(unittest.TestCase):
                 mock.patch.object(u, "check_for_updates", return_value={"latest_sha": "abc123"}), \
                 mock.patch.object(u, "_save_version") as sv, \
                 mock.patch("requests.get") as rg:
-            def fake_get(url, timeout=15):
+            def fake_get(url, timeout=15, headers=None):
                 r = mock.MagicMock(status_code=200)
                 r.content = b"new content"
                 return r

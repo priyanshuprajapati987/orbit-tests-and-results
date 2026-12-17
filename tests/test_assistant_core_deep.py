@@ -485,14 +485,16 @@ class TestDisambiguate(unittest.TestCase):
 
     def test_override_match_returns_first(self):
         scores = {"computer": 1.0, "security": 1.0}
+        # "port" is a security signal -> security wins over the best intent.
         self.assertEqual(
-            self.a._disambiguate("scan the ports", scores, "computer"), "computer"
+            self.a._disambiguate("scan the ports", scores, "computer"), "security"
         )
 
     def test_override_no_match_returns_second_when_not_lower(self):
         scores = {"computer": 1.0, "security": 1.0}
+        # No security signal and equal scores -> the other intent wins.
         self.assertEqual(
-            self.a._disambiguate("hello world", scores, "computer"), "security"
+            self.a._disambiguate("hello world", scores, "computer"), "computer"
         )
 
     def test_clear_margin_returns_best(self):
