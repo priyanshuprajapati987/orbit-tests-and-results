@@ -158,6 +158,22 @@ def test_propose_validation_and_path_escape(sandbox, tmp_path):
     assert ctrl.propose_edit(str(missing), "x")["ok"] is True
 
 
+def test_propose_blocked_on_symlink_escape(sandbox, tmp_path, monkeypatch):
+    root, ctrl = sandbox
+    # real file outside allowed roots
+    outside = tmp_path.parent / "symlink_target_outside.py"
+    outside.write_text("secret\n", encoding="utf-8")
+    # symlink inside allowed root -> points outside
+    link = root / "escape_link.py"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink creation not supported in this environment")
+    res = ctrl.propose_edit(str(link), "replaced\n", old_text="secret\n")
+    assert res["ok"] is False
+    assert "outside allowed roots" in res.get("error", "")
+
+
 def test_propose_catches_unexpected_error(sandbox, monkeypatch):
     _, ctrl = sandbox
     monkeypatch.setattr(ca, "_unified_diff", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
@@ -240,6 +256,25 @@ def test_apply_fail_closed_on_blocked_and_denied(sandbox, monkeypatch):
     monkeypatch.setattr(ca, "check_tool", lambda *a, **k: _Decision(False, "strict_mode_requires_approval"))
     denied = ctrl.apply_edit(eid)
     assert denied["ok"] is False and "policy blocked" in denied["error"]
+    assert target.read_text(encoding="utf-8") == "x"
+
+
+def test_apply_blocked_on_symlink_escape(sandbox, tmp_path, monkeypatch):
+    root, ctrl = sandbox
+    target = root / "real.py"
+    target.write_text("x", encoding="utf-8")
+    eid = ctrl.propose_edit(str(target), "y")["edit"]["id"]
+    # symlink inside allowed root pointing outside allowed roots
+    outside = tmp_path.parent / "symlink_apply_target.py"
+    outside.write_text("secret\n", encoding="utf-8")
+    link = root / "escape_link.py"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink creation not supported in this environment")
+    ctrl.store.update(eid, {"path": str(link)})
+    res = ctrl.apply_edit(eid)
+    assert res["ok"] is False
     assert target.read_text(encoding="utf-8") == "x"
 
 
